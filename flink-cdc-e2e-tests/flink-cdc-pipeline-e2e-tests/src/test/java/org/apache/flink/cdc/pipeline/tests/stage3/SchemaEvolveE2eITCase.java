@@ -109,8 +109,8 @@ class SchemaEvolveE2eITCase extends PipelineTestEnvironment {
                 Collections.emptyList(),
                 Arrays.asList(
                         "Caused by: org.apache.flink.util.FlinkRuntimeException: Failed to apply schema change event.",
-                        "Caused by: org.apache.flink.cdc.common.exceptions.UnsupportedSchemaChangeEventException",
                         "org.apache.flink.runtime.JobException: Recovery is suppressed by NoRestartBackoffTimeStrategy"));
+        waitUntilLogContains(jobManagerConsumer, "UnsupportedSchemaChangeEventException");
     }
 
     @Test
