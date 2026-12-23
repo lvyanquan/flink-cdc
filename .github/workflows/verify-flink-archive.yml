@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Verify archived Flink distribution
+on:
+  push:
+    branches: [verify/flink-archive-3.6]
+permissions:
+  contents: read
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - run: |
+          mvn -version
+          mvn -B -ntp -Ddownload.verify.sha512=a26e9b970d1d390000bf1c5ce41455906f1a05c453538f974d2c63a36242ee922301c27578810bf549c274b3f2ff8d9da97f04eeae6926cfa81fe7e4b96ea203 -pl :flink-cdc-pipeline-e2e-tests -Dmaven.plugin.download.cache.path="$RUNNER_TEMP/flink-cache" com.googlecode.maven-download-plugin:download-maven-plugin:1.6.8:wget@download-flink-release
+          cd flink-cdc-e2e-tests/flink-cdc-pipeline-e2e-tests/target
+          test -s flink-1.20.3/lib/flink-dist-1.20.3.jar
