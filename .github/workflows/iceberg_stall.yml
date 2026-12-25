@@ -46,11 +46,13 @@ jobs:
           git rev-parse HEAD
           mvn -version
           module=flink-cdc-e2e-tests/flink-cdc-pipeline-e2e-tests
-          args=(-B -nsu -Pflink2 -Dflink.major.version=2.2 -Dflink.2.2.version=2.2.2 -DspecifiedFlinkVersion=2.2.2 -pl "$module")
-          mvn "${args[@]}" -am install -DskipTests
+          args=(-B -nsu -Pflink2 -Dflink.major.version=2.2 -Dflink.2.2.version=2.2.2 -DspecifiedFlinkVersion=2.2.2)
+          # The E2E dependency plugin copies additional connectors outside the Maven dependency graph.
+          compile_modules=$(./.github/workflows/modules.py compile pipeline_e2e)
+          mvn "${args[@]}" -pl "$compile_modules" -am install -DskipTests
           # Keep raw container logs, SQL and assertion payloads off the public log.
           rc=0
-          mvn "${args[@]}" -Dtest=MySqlToIcebergE2eITCase surefire:test@end-to-end-tests > "$RUNNER_TEMP/test.log" 2>&1 || rc=$?
+          mvn "${args[@]}" -pl "$module" -Dtest=MySqlToIcebergE2eITCase surefire:test@end-to-end-tests > "$RUNNER_TEMP/test.log" 2>&1 || rc=$?
           grep -Eo 'ICE42001 job=[a-f0-9]{32} .*|Tests run: [0-9]+, Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+' "$RUNNER_TEMP/test.log" | tee "$RUNNER_TEMP/evidence.log" || true
           if [ "$rc" != 0 ]; then exit "$rc"; fi
           grep -q 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/evidence.log"
