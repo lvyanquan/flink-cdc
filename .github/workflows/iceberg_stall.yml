@@ -1,0 +1,64 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Iceberg stall diagnostics
+on:
+  pull_request:
+    branches: [diag-base-42001-d9d6f7454]
+
+permissions:
+  contents: read
+
+jobs:
+  stage2:
+    if: github.repository == 'lvyanquan/flink-cdc' && github.head_ref == 'diag/flink-42001-iceberg-stall' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '11'
+          distribution: temurin
+          cache: maven
+      - uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: 3.8.6
+      - name: Build and run MySqlToIcebergE2eITCase on Flink 2.2.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          mvn -version
+          module=flink-cdc-e2e-tests/flink-cdc-pipeline-e2e-tests
+          args=(-B -nsu -Pflink2 -Dflink.major.version=2.2 -Dflink.2.2.version=2.2.2 -DspecifiedFlinkVersion=2.2.2)
+          # The E2E dependency plugin copies additional connectors outside the Maven dependency graph.
+          compile_modules=$(./.github/workflows/modules.py compile pipeline_e2e)
+          mvn "${args[@]}" -pl "$compile_modules" -am install -DskipTests
+          # Keep raw container logs, SQL and assertion payloads off the public log.
+          rc=0
+          mvn "${args[@]}" -pl "$module" -Dtest=MySqlToIcebergE2eITCase surefire:test@end-to-end-tests > "$RUNNER_TEMP/test.log" 2>&1 || rc=$?
+          grep -Eo 'ICE42001 job=[a-f0-9]{32} .*|Tests run: [0-9]+, Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+' "$RUNNER_TEMP/test.log" | tee "$RUNNER_TEMP/evidence.log" || true
+          if [ "$rc" != 0 ]; then exit "$rc"; fi
+          grep -q 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/evidence.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iceberg-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence.log
+          retention-days: 7

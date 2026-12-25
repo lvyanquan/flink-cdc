@@ -25,6 +25,7 @@ import org.apache.flink.cdc.pipeline.tests.utils.TarballFetcher;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.CatalogUtil;
+import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -61,11 +62,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -86,6 +91,16 @@ public class MySqlToIcebergE2eITCase extends PipelineTestEnvironment {
             new UniqueDatabase(MYSQL, "iceberg_inventory", MYSQL_TEST_USER, MYSQL_TEST_PASSWORD);
 
     private String warehouse;
+    private JobID jobId;
+
+    // Each test owns a fresh JM/TM pair. Extract only event types, counts and stack locations.
+    private static final Pattern EVIDENCE =
+            Pattern.compile(
+                    "Triggering checkpoint [0-9]+|Completed checkpoint [0-9]+|Taking checkpoint - [0-9]+"
+                            + "|switched from state [A-Z]+ to [A-Z]+"
+                            + "|(?:java\\.|org\\.apache\\.)[\\w.$]+(?:Exception|Error)\\b"
+                            + "|org\\.apache\\.flink\\.cdc\\.[\\w.$]+\\(\\w+\\.java:[0-9]+\\)"
+                            + "|snapshotId=-?[0-9]+");
 
     @BeforeAll
     public static void initializeContainers() {
@@ -151,6 +166,18 @@ public class MySqlToIcebergE2eITCase extends PipelineTestEnvironment {
 
     @Test
     public void testSyncWholeDatabase() throws Exception {
+        try {
+            syncWholeDatabase();
+        } finally {
+            if (jobId != null) {
+                reportStatus();
+                reportEvents("JM", jobManagerConsumer);
+                reportEvents("TM", taskManagerConsumer);
+            }
+        }
+    }
+
+    private void syncWholeDatabase() throws Exception {
         String database = inventoryDatabase.getDatabaseName();
         String pipelineJob =
                 String.format(
@@ -177,7 +204,7 @@ public class MySqlToIcebergE2eITCase extends PipelineTestEnvironment {
         Path icebergCdcConnector = TestUtils.getResource("iceberg-cdc-pipeline-connector.jar");
         Path hadoopJar = TestUtils.getResource("flink-shade-hadoop.jar");
         Path mysqlDriverJar = TestUtils.getResource("mysql-driver.jar");
-        JobID jobId =
+        jobId =
                 submitPipelineJob(
                         pipelineJob, mysqlCdcJar, icebergCdcConnector, mysqlDriverJar, hadoopJar);
         waitUntilJobRunning(Duration.ofSeconds(60));
@@ -288,6 +315,43 @@ public class MySqlToIcebergE2eITCase extends PipelineTestEnvironment {
         validateSinkResult(warehouse, database, "products", recordsInSnapshotPhase);
     }
 
+    private void reportStatus() {
+        try {
+            LOG.info(
+                    "ICE42001 job={} p={} status={}",
+                    jobId,
+                    parallelism,
+                    getRestClusterClient().getJobStatus(jobId).get(2, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            LOG.warn("ICE42001 job={} statusError={}", jobId, e.getClass().getSimpleName());
+        }
+    }
+
+    private void reportEvents(String source, ToStringConsumer consumer) {
+        if (consumer == null) {
+            return;
+        }
+        Matcher matcher = EVIDENCE.matcher(consumer.toUtf8String());
+        Map<String, String> latest = new HashMap<>();
+        Set<String> events = new LinkedHashSet<>();
+        while (matcher.find()) {
+            String event = matcher.group();
+            if (event.startsWith("snapshotId=")) {
+                latest.put("snapshot", event);
+            } else if (event.startsWith("Triggering") || event.startsWith("Completed")) {
+                latest.put(event.substring(0, event.indexOf(' ')), event);
+            } else if (events.size() < 24) {
+                events.add(event);
+            }
+        }
+        for (String event : events) {
+            LOG.info("ICE42001 job={} source={} event={}", jobId, source, event);
+        }
+        LOG.info("ICE42001 job={} source={} latest={}", jobId, source, latest);
+    }
+
     /**
      * Basic Schema: id INTEGER NOT NULL, name VARCHAR(255) NOT NULL, description VARCHAR(512),
      * weight FLOAT, enum_c enum('red', 'white'), json_c JSON.
@@ -358,6 +422,19 @@ public class MySqlToIcebergE2eITCase extends PipelineTestEnvironment {
         List<String> results = new ArrayList<>();
         Table table = catalog.loadTable(TableIdentifier.of(databaseName, tableName));
         org.apache.iceberg.Schema schema = table.schema();
+        Snapshot snapshot = table.currentSnapshot();
+        Map<String, String> summary =
+                snapshot == null ? Collections.emptyMap() : snapshot.summary();
+        LOG.info(
+                "ICE42001 job={} p={} table={} schema={} columns={} snapshot={} commitMs={} checkpoint={}",
+                jobId,
+                parallelism,
+                tableName,
+                schema.schemaId(),
+                schema.columns().size(),
+                snapshot == null ? null : snapshot.snapshotId(),
+                snapshot == null ? null : snapshot.timestampMillis(),
+                summary.getOrDefault("flink-cdc.checkpoint-id", "").replaceAll("[^0-9]", ""));
         CloseableIterable<Record> records = IcebergGenerics.read(table).project(schema).build();
         for (Record record : records) {
             List<String> fieldValues = new ArrayList<>();
@@ -380,8 +457,17 @@ public class MySqlToIcebergE2eITCase extends PipelineTestEnvironment {
         List<String> expectedResults = expected.stream().sorted().collect(Collectors.toList());
         List<String> results = Collections.emptyList();
         while (System.currentTimeMillis() < deadline) {
+            reportStatus();
             try {
                 results = fetchIcebergTableRows(warehouse, database, table);
+                LOG.info(
+                        "ICE42001 job={} p={} table={} rows={} expected={} timeMs={}",
+                        jobId,
+                        parallelism,
+                        table,
+                        results.size(),
+                        expected.size(),
+                        System.currentTimeMillis());
                 results = results.stream().sorted().collect(Collectors.toList());
                 Assertions.assertThat(results).hasSameSizeAs(expectedResults);
                 for (int recordIndex = 0; recordIndex < expectedResults.size(); recordIndex++) {
@@ -395,7 +481,7 @@ public class MySqlToIcebergE2eITCase extends PipelineTestEnvironment {
                                 / 1000);
                 return;
             } catch (Exception e) {
-                LOG.warn("Validate failed, waiting for the next loop...", e);
+                LOG.warn("ICE42001 job={} readError={}", jobId, e.getClass().getSimpleName());
             } catch (AssertionError ignored) {
                 // AssertionError contains way too much records and might flood the log output.
                 LOG.warn(
