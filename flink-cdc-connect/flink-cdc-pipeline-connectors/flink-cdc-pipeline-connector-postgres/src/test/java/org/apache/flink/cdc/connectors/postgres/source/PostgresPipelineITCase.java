@@ -100,6 +100,7 @@ import static org.testcontainers.containers.PostgreSQLContainer.POSTGRESQL_PORT;
 
 /** Integration tests for Postgres source. */
 public class PostgresPipelineITCase extends PostgresTestBase {
+    // Test-only fixture for pipeline source routing.
     private static final Logger LOG = LoggerFactory.getLogger(PostgresPipelineITCase.class);
     private static final String SERIES = "generate_series(1, 1000) AS i";
     private static final String LARGE_TEXT =
