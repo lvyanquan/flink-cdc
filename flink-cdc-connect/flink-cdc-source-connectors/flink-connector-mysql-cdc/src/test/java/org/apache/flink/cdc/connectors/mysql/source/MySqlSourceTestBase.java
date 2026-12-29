@@ -15,8 +15,9 @@
  * limitations under the License.
  */
 
-// Fork-only fixture for test routing.
 package org.apache.flink.cdc.connectors.mysql.source;
+
+// Fork-only fixture for test routing.
 
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.cdc.connectors.mysql.testutils.MySqlContainer;
