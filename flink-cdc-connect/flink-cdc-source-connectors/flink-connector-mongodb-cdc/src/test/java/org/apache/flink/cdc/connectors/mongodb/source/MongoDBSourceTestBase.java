@@ -17,6 +17,8 @@
 
 package org.apache.flink.cdc.connectors.mongodb.source;
 
+// Test-only routing fixture for the mongodb source connector.
+
 import org.apache.flink.cdc.connectors.mongodb.utils.MongoDBContainer;
 import org.apache.flink.cdc.connectors.utils.ExternalResourceProxy;
 import org.apache.flink.configuration.Configuration;
