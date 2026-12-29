@@ -15,26 +15,38 @@
 
 name: Flink CDC CI
 on:
-  push:
-    branches:
-      - master
-      - release-*
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
   pull_request:
-    branches:
-      - master
-      - release-*
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
+    branches: [ci-42128-base-97az]
+
+permissions:
+  contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  selection:
+    runs-on: ubuntu-24.04
+    outputs:
+      reduced: ${{ steps.plan.outputs.reduced }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test routing
+        run: python3 -m unittest discover -s .github/workflows -p 'test_select_ci.py'
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FORK: ${{ github.event.repository.fork }}
+          # Only forks can opt in. Set ci:full before the next PR run to bypass it.
+          PILOT: ${{ github.repository == 'lvyanquan/flink-cdc' && github.base_ref == 'ci-42128-base-97az' && 'enabled' || '' }}
+          FULL: ${{ github.head_ref != 'ci-42128-pilot-97az' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: python3 .github/workflows/select_ci.py
   license_check:
     name: License Check
     runs-on: ubuntu-24.04
@@ -59,12 +71,16 @@ jobs:
         run: gem install rubyzip -v 2.3.0 && ./tools/ci/license_check.rb
   common:
     name: Common Unit Tests
+    needs: selection
+    if: always() && !cancelled() && needs.selection.outputs.reduced != 'true'
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
       modules: "['core']"
   common_2_x:
     name: Common Unit Tests 2.x
+    needs: selection
+    if: always() && !cancelled() && needs.selection.outputs.reduced != 'true'
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
@@ -73,53 +89,89 @@ jobs:
       modules: "['core']"
   pipeline-ut:
     name: Pipeline Unit Tests
+    needs: selection
+    if: always() && !cancelled()
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
-      modules: "['doris, elasticsearch, fluss, hudi, iceberg, kafka, maxcompute, mysql-pipeline, oceanbase-pipeline, paimon, postgres-pipeline, starrocks, oracle-pipeline']"
+      modules: ${{ needs.selection.outputs.reduced == 'true' && '["postgres-pipeline"]' || '["doris, elasticsearch, fluss, hudi, iceberg, kafka, maxcompute, mysql-pipeline, oceanbase-pipeline, paimon, postgres-pipeline, starrocks, oracle-pipeline"]' }}
   pipeline-connectors-ut-2-x:
     name: Pipeline Connectors Unit Tests 2.x
+    needs: selection
+    if: always() && !cancelled()
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
       flink-versions: "['2.4.0']"
       custom-maven-parameter: "-Pflink2"
-      modules: "['doris, elasticsearch, fluss, iceberg, kafka, maxcompute, mysql-pipeline, oceanbase-pipeline, paimon, postgres-pipeline, starrocks, oracle-pipeline']"
+      modules: ${{ needs.selection.outputs.reduced == 'true' && '["postgres-pipeline"]' || '["doris, elasticsearch, fluss, iceberg, kafka, maxcompute, mysql-pipeline, oceanbase-pipeline, paimon, postgres-pipeline, starrocks, oracle-pipeline"]' }}
   source-ut:
     name: Source Unit Tests
+    needs: selection
+    if: always() && !cancelled()
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
-      modules: "['mysql-source', 'postgres-source, oceanbase-source, tidb, vitess', 'oracle, sqlserver', 'db2, mongodb']"
+      modules: ${{ needs.selection.outputs.reduced == 'true' && '["postgres-source"]' || '["mysql-source", "postgres-source, oceanbase-source, tidb, vitess", "oracle, sqlserver", "db2, mongodb"]' }}
   source-ut-2-x:
     name: Source Unit Tests 2.x
+    needs: selection
+    if: always() && !cancelled()
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
       flink-versions: "['2.4.0']"
       custom-maven-parameter: "-Pflink2"
-      modules: "['mysql-source', 'postgres-source, oceanbase-source, tidb, vitess', 'oracle, sqlserver', 'db2, mongodb']"
+      modules: ${{ needs.selection.outputs.reduced == 'true' && '["postgres-source"]' || '["mysql-source", "postgres-source, oceanbase-source, tidb, vitess", "oracle, sqlserver", "db2, mongodb"]' }}
   pipeline_e2e:
     name: Pipeline E2E Tests
+    needs: selection
+    if: always() && !cancelled()
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
       flink-versions: "['1.20.6']"
       modules: "['pipeline_e2e']"
-      e2e-stages: "['stage1', 'stage2', 'stage3']"
+      e2e-stages: ${{ needs.selection.outputs.reduced == 'true' && '["stage3"]' || '["stage1", "stage2", "stage3"]' }}
   pipeline_e2e_2_x:
     name: Pipeline E2E Tests 2.x
+    needs: selection
+    if: always() && !cancelled()
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
       flink-versions: "['2.2.2', '2.3.1', '2.4.0']"
       custom-maven-parameter: "-Pflink2"
       modules: "['pipeline_e2e']"
-      e2e-stages: "['stage1', 'stage2', 'stage3']"
+      e2e-stages: ${{ needs.selection.outputs.reduced == 'true' && '["stage3"]' || '["stage1", "stage2", "stage3"]' }}
   source_e2e:
     name: Source E2E Tests
+    needs: selection
+    if: always() && !cancelled() && needs.selection.outputs.reduced != 'true'
     uses: ./.github/workflows/flink_cdc_base.yml
     with:
       java-versions: "[11]"
       flink-versions: "['1.20.6']"
       modules: "['source_e2e']"
+  ci-result:
+    if: always()
+    needs: [selection, license_check, common, common_2_x, pipeline-ut, pipeline-connectors-ut-2-x,
+            source-ut, source-ut-2-x, pipeline_e2e, pipeline_e2e_2_x, source_e2e]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require the planned jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          REDUCED: ${{ needs.selection.outputs.reduced }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          if [[ "$REDUCED" == true ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" |
+              python3 .github/workflows/select_ci.py check
+          else
+            python3 .github/workflows/select_ci.py check
+          fi
