@@ -15,8 +15,9 @@
  * limitations under the License.
  */
 
-// Fork-only fixture for main routing.
 package org.apache.flink.cdc.connectors.postgres.source;
+
+// Fork-only fixture for main routing.
 
 import org.apache.flink.api.connector.source.SourceReaderContext;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
