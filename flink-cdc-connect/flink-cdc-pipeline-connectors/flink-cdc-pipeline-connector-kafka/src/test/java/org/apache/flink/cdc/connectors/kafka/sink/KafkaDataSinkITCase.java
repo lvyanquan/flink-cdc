@@ -15,8 +15,9 @@
  * limitations under the License.
  */
 
-// Fork-only fixture for test routing.
 package org.apache.flink.cdc.connectors.kafka.sink;
+
+// Fork-only fixture for test routing.
 
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.cdc.common.configuration.Configuration;
