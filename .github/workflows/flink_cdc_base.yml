@@ -150,6 +150,23 @@ jobs:
           mvn --no-snapshot-updates -B -DskipTests $flink_parameters -pl $compile_modules -am install
           mvn --no-snapshot-updates -B $build_maven_parameter -pl $modules -Duser.timezone=$jvm_timezone verify
 
+      - name: Count reported tests for the comparison
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          totals = Counter()
+          for path in glob.glob('**/target/*-reports/TEST-*.xml', recursive=True):
+              suite = ET.parse(path).getroot()
+              counts = {k: int(suite.get(k, 0)) for k in ('tests', 'skipped', 'errors', 'failures')}
+              totals.update(counts)
+              if 'postgres' in path.lower():
+                  print("PG_SUITE", suite.get('name'), counts)
+          print("REPORTED_TOTAL", dict(totals))
+          PY
+
       - name: Print JVM thread dumps when cancelled
         if: ${{ failure() }}
         run: |

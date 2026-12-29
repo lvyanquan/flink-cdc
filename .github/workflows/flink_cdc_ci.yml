@@ -15,21 +15,12 @@
 
 name: Flink CDC CI
 on:
-  workflow_dispatch:
-  push:
-    branches:
-      - master
-      - release-*
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
   pull_request:
-    branches:
-      - master
-      - release-*
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
+    branches: [ci-42128-pipeline-base-97az]
+
+permissions:
+  contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}
@@ -57,7 +48,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           FORK: ${{ github.event.repository.fork }}
           # Only forks can opt in. Set ci:full before the next PR run to bypass it.
-          PILOT: ${{ vars.CDC_CONNECTOR_PILOT }}
+          PILOT: ${{ github.repository == 'lvyanquan/flink-cdc' && github.base_ref == 'ci-42128-pipeline-base-97az' && 'enabled' || '' }}
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: python3 .github/workflows/select_ci.py
   license_check:
