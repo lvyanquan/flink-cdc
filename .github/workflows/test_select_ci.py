@@ -26,8 +26,10 @@ import select_ci as ci
 
 
 def change(name, file="FooITCase.java"):
-    return (f":100644 100644 abc def M\0{ci.ROOT}flink-connector-{name}-cdc/"
-            f"src/test/java/org/apache/flink/cdc/connectors/{name}/{file}\0")
+    connector = name.split(":")[-1]
+    module = ci.PIPELINE + connector if ":" in name else ci.ROOT + f"flink-connector-{name}-cdc"
+    return (f":100644 100644 abc def M\0{module}/"
+            f"src/test/java/org/apache/flink/cdc/connectors/{connector}/{file}\0")
 
 
 class SelectionTest(unittest.TestCase):
@@ -40,6 +42,8 @@ class SelectionTest(unittest.TestCase):
                      pg.replace("/test/", "/main/"), pg + change("mysql"),
                      pg + change("postgres", "testutils/UniqueDatabase.java"),
                      pg.replace("java/org", "resources/org"), pg + ":100644 100644 a b M\0pom.xml\0",
+                     pg + change("pipeline:postgres"), change("pipeline:kafka", "sink/KafkaUtil.java"),
+                     change("pipeline:sqlserver"), change("pipeline:values"), change("pipeline:hudi"),
                      change("sqlserver"), change("unknown")]:
             with self.subTest(diff=diff):
                 self.assertFalse(ci.classify(diff)[0])
@@ -72,7 +76,7 @@ class SelectionTest(unittest.TestCase):
             ci.check(needs, route, jobs)
             for result in ["cancelled", "failure", "skipped"]:
                 with self.assertRaises(SystemExit):
-                    ci.check({**needs, "source-ut": {"result": result}}, route, jobs)
+                    ci.check({**needs, "license_check": {"result": result}}, route, jobs)
             if route:
                 with self.assertRaises(SystemExit):
                     ci.check(needs, route, jobs[:-1])
@@ -89,6 +93,11 @@ class SelectionTest(unittest.TestCase):
             'puts JSON.generate(YAML.load_file(ARGV[0])["jobs"])', str(workflow)]))
         self.assertEqual(set(jobs["ci-result"]["needs"]), ci.GROUPS)
         counts = {"": 28, "mysql": 18, "mongodb": 4, "postgres": 9, "oracle": 10, "db2": 4}
+        counts.update({"pipeline:" + key: value for key, value in {
+            "mysql": 15, "starrocks": 15, "paimon": 11, "postgres": 7, "oracle": 7,
+            "doris": 7, "kafka": 7, "iceberg": 7, "fluss": 3, "elasticsearch": 3,
+            "oceanbase": 3, "maxcompute": 3}.items()})
+        self.assertEqual(set(counts), set(ci.ROUTES) | {""})
         for connector, count in counts.items():
             with patch.object(ci, "select", return_value=(connector, "")):
                 outputs, _ = ci.plan(dict(FORK="true", PILOT="enabled"))
@@ -119,9 +128,10 @@ class SelectionTest(unittest.TestCase):
         script = Path(__file__).with_name("modules.py")
         modules = {"source_e2e": ci.SOURCE_E2E, "pipeline_e2e": ci.PIPELINE_E2E}
         for name, route in ci.ROUTES.items():
-            modules[route.source] = ci.ROOT + f"flink-connector-{name}-cdc"
+            if route.source:
+                modules[route.source] = ci.ROOT + f"flink-connector-{name}-cdc"
             if route.pipeline:
-                modules[route.pipeline] = ci.PIPELINE + name
+                modules[route.pipeline] = ci.PIPELINE + name.split(":")[-1]
         for key, module in modules.items():
             for mode in ["test", "compile"]:
                 paths = subprocess.check_output(["python3", str(script), mode, key],

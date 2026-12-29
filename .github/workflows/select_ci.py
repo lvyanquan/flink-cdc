@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Plan test-only source connector PRs. Only opted-in forks apply the plan."""
+"""Plan test-only connector PRs. Only opted-in forks apply the plan."""
 
 import json
 import os
@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import NamedTuple
 
 ROOT = "flink-cdc-connect/flink-cdc-source-connectors/"
@@ -47,6 +48,22 @@ ROUTES = {
     "oracle": Route("oracle", "oracle-pipeline", True, ("stage3",)),
     "db2": Route("db2", "", True, ()),
 }
+# Pipeline tests do not change the upstream source jar. Keep every stage
+# for MySQL (shared fixtures) and StarRocks (no isolated stage).
+# Values runs in core, SQL Server has no separate CI alias, and Hudi has
+# different version coverage. Leave all three on the full path.
+PIPELINE_STAGES = {
+    "mysql": ALL_STAGES, "starrocks": ALL_STAGES,
+    "postgres": ("stage3",), "oracle": ("stage3",),
+    "kafka": ("stage2",), "paimon": ("stage1", "stage2"), "iceberg": ("stage2",),
+    "doris": ("stage2",),
+    # No Pipeline E2E test-jar consumer. Production jars are unchanged.
+    "elasticsearch": (), "fluss": (), "maxcompute": (), "oceanbase": (),
+}
+for name, stages in PIPELINE_STAGES.items():
+    alias = name + "-pipeline" if name in ("mysql", "postgres", "oracle", "oceanbase") else name
+    ROUTES["pipeline:" + name] = Route("", alias, False, stages)
+
 GROUPS = {"selection", "license_check", "common", "common_2_x", "source-ut",
           "source-ut-2-x", "pipeline-ut", "pipeline-connectors-ut-2-x",
           "pipeline_e2e", "pipeline_e2e_2_x", "source_e2e"}
@@ -66,18 +83,27 @@ def classify(diff):
     for meta, path in zip(parts[::2], parts[1::2]):
         if not re.fullmatch(r":100644 100644 [a-f0-9]+ [a-f0-9]+ M", meta):
             return "", "Unsupported change type or file mode"
-        match = re.fullmatch(
-            ROOT + r"flink-connector-(\w+)-cdc/src/test/java/org/apache/flink/cdc/"
-            r"connectors/\1/(?:\w+/)*\w+(?:ITCase|Test|TestBase)\.java", path)
-        if not match or match[1] not in ROUTES or connector and connector != match[1]:
+        module, _, relative = path.partition("/src/test/java/org/apache/flink/cdc/connectors/")
+        name = relative.split("/")[0]
+        if not re.fullmatch(r"\w+/(?:\w+/)*\w+(?:ITCase|Test|TestBase)\.java", relative):
+            return "", "Outside supported connector tests"
+        if module == PIPELINE + name:
+            key = "pipeline:" + name
+        elif module == ROOT + f"flink-connector-{name}-cdc":
+            key = name
+        else:
+            return "", "Unknown module"
+        if key not in ROUTES or connector and connector != key:
             return "", "Unsupported or mixed changes"
-        connector = match[1]
-    return connector, f"{connector} source tests only"
+        connector = key
+    return connector, f"{connector} tests only"
 
 
 def dependencies_known(connector):
     route = ROUTES[connector]
-    artifact = f"flink-connector-{connector}-cdc"
+    name = connector.split(":")[-1]
+    artifact = (f"flink-connector-{name}-cdc" if route.source
+                else f"flink-cdc-pipeline-connector-{name}")
     consumers = set()
     for pom in git("grep", "-Fl", artifact, "--", "*pom.xml").splitlines():
         for dep in ET.parse(pom).iterfind(".//{*}dependency"):
@@ -93,10 +119,17 @@ def dependencies_known(connector):
     if route.stages:
         expected.add(PIPELINE_E2E)
         if route.stages != ALL_STAGES:
-            files = git("grep", "-Fl", "org.apache.flink.cdc.connectors." + connector,
-                        "--", PIPELINE_E2E + "/src/test/java")
-            if not files or any("/stage3/" not in path for path in files.splitlines()):
+            # Some tests load jars by name without importing a fixture.
+            files = git("grep", "-Fil", name, "--", PIPELINE_E2E + "/src/test/java")
+            if not files:
                 return False
+            for path in files.splitlines():
+                # A JVM property (-Doracle.jdbc...) is unrelated to the connector.
+                if name == "oracle" and "/utils/" in path:
+                    if name not in Path(path).read_text().lower().replace("-doracle.jdbc", ""):
+                        continue
+                if not any(f"/{stage}/" in path for stage in route.stages):
+                    return False
     return consumers == expected
 
 
@@ -122,6 +155,8 @@ def select(env):
 
 def skipped(route):
     groups = {"common", "common_2_x"}
+    if not route.source:
+        groups.update(("source-ut", "source-ut-2-x"))
     if not route.source_e2e:
         groups.add("source_e2e")
     if not route.pipeline:
@@ -141,7 +176,8 @@ def cells(route):
         for stage in route.stages:
             yield "Pipeline E2E Tests" + suffix + prefix + "pipeline_e2e, " + stage
         if version in (VERSIONS[0], VERSIONS[-1]):
-            yield "Source Unit Tests" + suffix + prefix + route.source
+            if route.source:
+                yield "Source Unit Tests" + suffix + prefix + route.source
             if route.pipeline:
                 name = "Pipeline Unit Tests" if not suffix else "Pipeline Connectors Unit Tests 2.x"
                 yield name + prefix + route.pipeline
