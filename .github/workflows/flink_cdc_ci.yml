@@ -55,9 +55,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          FORK: ${{ github.event.repository.fork }}
-          # Only forks can opt in. Set ci:full before the next PR run to bypass it.
-          PILOT: ${{ vars.CDC_CONNECTOR_PILOT }}
+          # Apply ci:full before the next PR event to request full coverage.
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: python3 .github/workflows/select_ci.py
   license_check:

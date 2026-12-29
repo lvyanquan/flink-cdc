@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Plan test-only connector PRs. Only opted-in forks apply the plan."""
+"""Select CI jobs for a single connector and its downstream consumers."""
 
 import json
 import os
@@ -21,6 +21,8 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
@@ -64,6 +66,20 @@ for name, stages in PIPELINE_STAGES.items():
     alias = name + "-pipeline" if name in ("mysql", "postgres", "oracle", "oceanbase") else name
     ROUTES["pipeline:" + name] = Route("", alias, False, stages)
 
+# Production includes test coverage, plus SQL packaging and reverse dependencies.
+# OceanBase builds on MySQL. Keep the two modules in separate matrix cells.
+for key, tests in list(ROUTES.items()):
+    if key.startswith("pipeline:"):
+        stages = tests.stages or (("stage2",) if key in ("pipeline:fluss", "pipeline:elasticsearch")
+                                  else ("stage3",))
+        production = tests._replace(stages=stages)
+    elif key == "mysql":
+        production = Route("mysql-source oceanbase-source", "mysql-pipeline oceanbase-pipeline",
+                           True, ALL_STAGES)
+    else:
+        production = tests._replace(source_e2e=True)
+    ROUTES["main:" + key] = production
+
 GROUPS = {"selection", "license_check", "common", "common_2_x", "source-ut",
           "source-ut-2-x", "pipeline-ut", "pipeline-connectors-ut-2-x",
           "pipeline_e2e", "pipeline_e2e_2_x", "source_e2e"}
@@ -80,13 +96,18 @@ def classify(diff):
     if parts.pop() or not parts or len(parts) % 2:
         return "", "Empty or incomplete diff"
     connector = ""
+    production = False
     for meta, path in zip(parts[::2], parts[1::2]):
         if not re.fullmatch(r":100644 100644 [a-f0-9]+ [a-f0-9]+ M", meta):
             return "", "Unsupported change type or file mode"
-        module, _, relative = path.partition("/src/test/java/org/apache/flink/cdc/connectors/")
-        name = relative.split("/")[0]
-        if not re.fullmatch(r"\w+/(?:\w+/)*\w+(?:ITCase|Test|TestBase)\.java", relative):
-            return "", "Outside supported connector tests"
+        match = re.fullmatch(r"(.+)/src/(main|test)/java/org/apache/flink/cdc/connectors/"
+                             r"(\w+)/(?:\w+/)*(\w+)\.java", path)
+        if not match:
+            return "", "Outside supported connector Java files"
+        module, scope, name, cls = match.groups()
+        if scope == "test" and not cls.endswith(("Test", "ITCase", "TestBase")):
+            return "", "Unreviewed test helper"
+        production |= scope == "main"
         if module == PIPELINE + name:
             key = "pipeline:" + name
         elif module == ROOT + f"flink-connector-{name}-cdc":
@@ -96,41 +117,71 @@ def classify(diff):
         if key not in ROUTES or connector and connector != key:
             return "", "Unsupported or mixed changes"
         connector = key
+    if production:
+        return "main:" + connector, f"{connector} production and downstream tests"
     return connector, f"{connector} tests only"
 
 
-def dependencies_known(connector):
-    route = ROUTES[connector]
-    name = connector.split(":")[-1]
-    artifact = (f"flink-connector-{name}-cdc" if route.source
-                else f"flink-cdc-pipeline-connector-{name}")
-    consumers = set()
-    for pom in git("grep", "-Fl", artifact, "--", "*pom.xml").splitlines():
-        for dep in ET.parse(pom).iterfind(".//{*}dependency"):
-            if dep.findtext("{*}artifactId") != artifact:
+@lru_cache(maxsize=1)
+def reverse_dependencies():
+    # Include profiles and dependency-plugin copies, which are not present in
+    # dependency:tree. Unknown downstream modules invalidate the reduced plan.
+    graph = defaultdict(set)
+    for path in git("ls-files", "-z", "*pom.xml").split("\0"):
+        if not path:
+            continue
+        for element in ET.parse(path).iter():
+            if element.tag.split("}")[-1] not in ("dependency", "artifactItem"):
                 continue
-            if dep.findtext("{*}type") == "test-jar" or dep.findtext("{*}classifier") == "tests":
-                consumers.add(os.path.dirname(pom))
+            artifact = element.findtext("{*}artifactId")
+            test = (element.findtext("{*}type") == "test-jar" or
+                    element.findtext("{*}classifier") == "tests")
+            graph[artifact].add((os.path.dirname(path), test))
+    return graph
+
+
+def downstream(module, production):
+    graph = reverse_dependencies()
+    pending = [module]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        for consumer, test in graph[os.path.basename(current)]:
+            if production or test:
+                pending.append(consumer)
+    return seen - {module}
+
+
+def dependencies_known(key):
+    route = ROUTES[key]
+    production = key.startswith("main:")
+    name = key.split(":")[-1]
+    module = ROOT + f"flink-connector-{name}-cdc" if route.source else PIPELINE + name
     expected = set()
     if route.source_e2e:
         expected.add(SOURCE_E2E)
-    if connector in ("mysql", "postgres"):
-        expected.add(PIPELINE + connector)
+    if route.source and production:
+        expected.add(ROOT + f"flink-sql-connector-{name}-cdc")
+        if name == "mysql":
+            expected.update((ROOT + "flink-connector-oceanbase-cdc",
+                             ROOT + "flink-sql-connector-oceanbase-cdc", PIPELINE + "oceanbase"))
+    if route.source and route.pipeline and (production or name != "oracle"):
+        expected.add(PIPELINE + name)
     if route.stages:
         expected.add(PIPELINE_E2E)
         if route.stages != ALL_STAGES:
-            # Some tests load jars by name without importing a fixture.
             files = git("grep", "-Fil", name, "--", PIPELINE_E2E + "/src/test/java")
-            if not files:
-                return False
             for path in files.splitlines():
-                # A JVM property (-Doracle.jdbc...) is unrelated to the connector.
+                # Ignore the JVM property -Doracle.jdbc.timezoneAsRegion.
                 if name == "oracle" and "/utils/" in path:
                     if name not in Path(path).read_text().lower().replace("-doracle.jdbc", ""):
                         continue
                 if not any(f"/{stage}/" in path for stage in route.stages):
                     return False
-    return consumers == expected
+    return downstream(module, production) == expected
 
 
 def select(env):
@@ -147,7 +198,7 @@ def select(env):
             return "", "Ambiguous merge base"
         connector, reason = classify(git("diff", "--no-renames", "--raw", "-z", bases[0], head))
         if connector and not dependencies_known(connector):
-            return "", "Unrecognized test dependencies"
+            return "", "Unrecognized connector dependencies"
         return connector, reason
     except (OSError, subprocess.CalledProcessError, UnicodeError, ET.ParseError):
         return "", "Cannot verify diff or dependencies"
@@ -176,11 +227,11 @@ def cells(route):
         for stage in route.stages:
             yield "Pipeline E2E Tests" + suffix + prefix + "pipeline_e2e, " + stage
         if version in (VERSIONS[0], VERSIONS[-1]):
-            if route.source:
-                yield "Source Unit Tests" + suffix + prefix + route.source
-            if route.pipeline:
+            for source in route.source.split():
+                yield "Source Unit Tests" + suffix + prefix + source
+            for pipeline in route.pipeline.split():
                 name = "Pipeline Unit Tests" if not suffix else "Pipeline Connectors Unit Tests 2.x"
-                yield name + prefix + route.pipeline
+                yield name + prefix + pipeline
 
 
 def check(needs, route, jobs):
@@ -200,18 +251,17 @@ def check(needs, route, jobs):
 def plan(env):
     connector, reason = select(env)
     route = ROUTES.get(connector)
-    apply = route and env.get("FORK") == "true" and env.get("PILOT") == "enabled"
-    report = [f"### CI selection: {reason}", "Executing: " + ("pilot" if apply else "full")]
+    report = [f"### CI selection: {reason}"]
     if route:
         names = list(cells(route))
-        report += [f"Candidate ({len(names)} jobs):"] + ["- " + n for n in names]
+        report += [f"Selected ({len(names)} jobs):"] + ["- " + n for n in names]
         report += ["Omit groups: " + ", ".join(sorted(skipped(route))),
-                   "Only listed connector modules and E2E stages would run."]
+                   "Only listed connector modules and E2E stages run."]
     else:
-        report += ["Candidate: full matrix, no skips."]
-    outputs = {"connector": connector if apply else ""}
-    if apply:
-        outputs.update(source=json.dumps([route.source]), pipeline=json.dumps([route.pipeline]),
+        report += ["Selected: full matrix, no skips."]
+    outputs = {"connector": connector}
+    if route:
+        outputs.update(source=json.dumps(route.source.split()), pipeline=json.dumps(route.pipeline.split()),
                        stages=json.dumps(route.stages), skip=json.dumps(sorted(skipped(route))))
     return outputs, report
 
