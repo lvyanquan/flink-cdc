@@ -92,6 +92,7 @@ import static org.assertj.core.api.Assertions.fail;
 
 /** Tests for using {@link KafkaDataSink} writing to a Kafka cluster. */
 class KafkaDataSinkITCase extends TestLogger {
+    // Test-only fixture for pipeline sink routing.
 
     private static final Logger LOG = LoggerFactory.getLogger(KafkaDataSinkITCase.class);
     private static final String INTER_CONTAINER_KAFKA_ALIAS = "kafka";
