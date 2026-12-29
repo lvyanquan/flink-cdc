@@ -15,8 +15,9 @@
  * limitations under the License.
  */
 
-// Fork-only fixture for main routing.
 package org.apache.flink.cdc.connectors.mongodb.source;
+
+// Fork-only fixture for main routing.
 
 import org.apache.flink.cdc.common.annotation.Experimental;
 import org.apache.flink.cdc.common.annotation.Internal;
