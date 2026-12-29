@@ -1,0 +1,44 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Validate test selection
+on:
+  pull_request:
+    branches: [ci-42128-routes-97az]
+permissions:
+  contents: read
+jobs:
+  route:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FORK: ${{ github.event.repository.fork }}
+          PILOT: enabled
+          FULL: ${{ github.head_ref == 'ci-42128-force-97az' }}
+        run: python3 .github/workflows/select_ci.py
+      - name: Assert route
+        env:
+          EXPECTED: ${{ github.head_ref == 'ci-42128-hit-97az' }}
+          ACTUAL: ${{ steps.plan.outputs.reduced }}
+        run: |
+          echo "Expected reduced=$EXPECTED actual reduced=$ACTUAL"
+          test "$EXPECTED" = "$ACTUAL"
