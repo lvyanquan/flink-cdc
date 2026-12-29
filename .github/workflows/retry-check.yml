@@ -1,0 +1,58 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Matrix retry check
+on:
+  push:
+    branches: [ci-42128-attempts-97az]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  selection:
+    runs-on: ubuntu-latest
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - id: plan
+        run: echo "plan=selected" >> "$GITHUB_OUTPUT"
+  test:
+    needs: selection
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [first, second]
+    steps:
+      - run: test "${{ matrix.module }}-$GITHUB_RUN_ATTEMPT" != second-1
+  omitted:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+  result:
+    needs: [selection, test, omitted]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS"
+          for f in latest all; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=$f&per_page=100" --jq '.jobs[] | [.name,.run_attempt,.conclusion]'
+          done
+          jq -e '.test.result=="success" and .selection.outputs.plan=="selected" and .omitted.result=="skipped"' <<< "$NEEDS"
