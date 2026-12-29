@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+// Fork-only fixture for test routing.
 package org.apache.flink.cdc.connectors.postgres;
 
 import org.apache.flink.cdc.connectors.postgres.source.PostgresConnectionPoolFactory;
