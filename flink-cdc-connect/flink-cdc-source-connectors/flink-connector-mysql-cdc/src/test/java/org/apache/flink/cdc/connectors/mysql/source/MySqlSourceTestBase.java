@@ -17,6 +17,8 @@
 
 package org.apache.flink.cdc.connectors.mysql.source;
 
+// Test-only routing fixture for the mysql source connector.
+
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.cdc.connectors.mysql.testutils.MySqlContainer;
 import org.apache.flink.cdc.connectors.mysql.testutils.MySqlVersion;
