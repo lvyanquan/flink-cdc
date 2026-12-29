@@ -1,0 +1,83 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Fork routing replay
+on:
+  push:
+    branches: [ci-42128-replay-97az]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -v -s .github/workflows -p test_select_ci.py
+      - name: Replay actual PR and unknown file
+        run: |
+          python3 - <<'PY'
+          import sys, os
+          sys.path.insert(0, '.github/workflows')
+          import select_ci as ci
+          env = dict(GITHUB_EVENT_NAME="pull_request", FORK="true", PILOT="enabled",
+                     BASE=ci.git("rev-parse","ce4f46b2a").strip(),
+                     HEAD_SHA=ci.git("rev-parse","9f9c47fd1").strip())
+          print("Actual", ci.plan(env))
+          assert ci.plan(env)[:2] == (True, True)
+          assert ci.plan(dict(env, FULL="true"))[:2] == (False, False)
+          assert ci.plan(dict(env, PILOT=""))[:2] == (True, False)
+          ci.git("read-tree", env["HEAD_SHA"])
+          path = ci.PG_TESTS + "testutils/UniqueDatabase.java"
+          blob = ci.git("rev-parse", "HEAD:" + ci.PG_TESTS + "PostgresTestBase.java").strip()
+          ci.git("update-index", "--cacheinfo", "100644," + blob + "," + path)
+          tree = ci.git("write-tree").strip()
+          head = ci.git("-c", "user.name=CI", "-c", "user.email=ci@example.org",
+                        "commit-tree", tree, "-p", env["HEAD_SHA"], "-m", "fixture").strip()
+          print("Unknown", ci.plan(dict(env, BASE=env["HEAD_SHA"], HEAD_SHA=head)))
+          assert ci.plan(dict(env, BASE=env["HEAD_SHA"], HEAD_SHA=head))[:2] == (False, False)
+          assert ci.plan(dict(env, HEAD_SHA=head))[:2] == (False, False)
+          PY
+      - name: Check CLI against live job names and injected outcomes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/lvyanquan/flink-cdc/actions/runs/52468475144/jobs?per_page=100 > "$RUNNER_TEMP/jobs.json"
+          python3 - <<'PY'
+          import sys, os, subprocess, json
+          sys.path.insert(0, '.github/workflows')
+          import select_ci as ci
+          jobs = json.load(open(os.environ['RUNNER_TEMP'] + '/jobs.json'))['jobs']
+          assert not set(ci.cells()) - {j['name'] for j in jobs}
+          # Only exercise the gate here. The original runs validate the real conclusions.
+          for job in jobs:
+              job['conclusion'] = 'success'
+          needs = {k: {'result': 'skipped' if k in ci.SKIP else 'success'}
+                   for k in ci.KEEP | ci.SKIP | {'selection'}}
+          def gate(items, groups, expected):
+              r = subprocess.run(['python3', ci.__file__, 'check'], text=True,
+                                 input=json.dumps(dict(jobs=items)),
+                                 env=dict(os.environ, NEEDS=json.dumps(groups), REDUCED='true'))
+              print('Exit', r.returncode, 'expected', expected)
+              assert r.returncode == expected
+          gate(jobs, needs, 0)
+          gate([j for j in jobs if j['name'] != 'License Check'], needs, 1)
+          for result in ('skipped', 'failure', 'cancelled'):
+              gate(jobs, {**needs, 'source-ut': {'result': result}}, 1)
+              gate([dict(j, conclusion=result) if j['name'] == 'License Check' else j for j in jobs], needs, 1)
+          PY
