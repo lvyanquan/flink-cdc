@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 
+import json
+import os
+import re
+import subprocess
 import sys
-
-if len(sys.argv) != 3:
-    raise RuntimeError(f"Usage: {sys.argv[0]} [compile | test] [modules to test, concatenated with `,`]")
-
-MODE = sys.argv[1]
-INPUT_MODULES = sys.argv[2]
+from pathlib import Path
 
 MODULES_CORE = [
     "flink-cdc-cli",
@@ -172,20 +171,87 @@ ALL_MODULES = set(
     MODULES_SOURCE_E2E
 )
 
-test_modules = set()
-compile_modules = set()
 
-for module in INPUT_MODULES.split(', '):
-    module_list = set(globals()['MODULES_' + module.upper().replace('-', '_').replace('.', '_')])
-    test_modules |= module_list
-    if module == 'source_e2e' or module == 'pipeline_e2e':
-        compile_modules |= ALL_MODULES
+def modules(alias):
+    return globals()['MODULES_' + alias.upper().replace('-', '_').replace('.', '_')]
+
+
+def git(*args):
+    return subprocess.check_output(['git', *args]).decode()
+
+
+def changed_connectors():
+    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+    pr = event['pull_request']
+    if any(label['name'] == 'ci:full' for label in pr['labels']):
+        raise ValueError('ci:full requested')
+    base, head = pr['base']['sha'], pr['head']['sha']
+    if git('rev-parse', '--is-shallow-repository').strip() != 'false':
+        raise ValueError('shallow checkout')
+    ancestor, = git('merge-base', '--all', base, head).splitlines()
+    diff = git('diff', '--raw', '-z', '--no-renames', ancestor, head).split('\0')
+    if diff.pop() or not diff or len(diff) % 2:
+        raise ValueError('empty or incomplete diff')
+    changed = set()
+    for meta, path in zip(diff[::2], diff[1::2]):
+        module, _, source = path.partition('/src/')
+        if (not re.fullmatch(r':100644 100644 \w+ \w+ M', meta)
+                or not re.fullmatch(r'(main|test)/java/[\w/]+\.java', source)
+                or module not in ALL_MODULES or module in MODULES_CORE
+                or not module.startswith('flink-cdc-connect/')):
+            raise ValueError('shared or unsupported changes')
+        changed.add(module)
+    return changed
+
+
+def downstream(changed, flags):
+    # A standalone reporting goal obtains the selected reactor without running
+    # the validate lifecycle (including Spotless and Checkstyle).
+    log = subprocess.check_output([
+        'mvn', '-B', '--no-snapshot-updates', *flags, '-pl', ','.join(sorted(changed)), '-amd',
+        'org.apache.maven.plugins:maven-help-plugin:3.1.0:evaluate', '-Dexpression=project.artifactId'
+    ], timeout=120, text=True)
+    names = re.findall(r'^\[INFO\] (\S+) +\[(?:jar|pom)\]$', log, re.M)
+    count = re.search(r'^\[INFO\] Building .* \[1/(\d+)\]$', log, re.M)
+    if not names and not count:
+        names = re.findall(r'^flink-[\w.-]+$', log, re.M)
+    affected = {m for m in ALL_MODULES if Path(m).name in names}
+    if (len(affected) != (int(count[1]) if count else 1)
+            or len(names) != len(affected) or not changed <= affected):
+        raise ValueError('unrecognized Maven reactor')
+    return affected
+
+
+def select(requested, flags):
+    if os.getenv('GITHUB_EVENT_NAME') != 'pull_request' or requested in ('core', 'pipeline_e2e', 'source_e2e'):
+        return requested
+    try:
+        changed = changed_connectors()
+        affected = downstream(changed, flags)
+        print(f'Changed: {sorted(changed)}. Reactor: {sorted(affected)}', file=sys.stderr)
+        return ', '.join(a for a in requested.split(', ') if affected.intersection(modules(a))) or 'SKIP'
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        print(f'Keeping the full group: {error}', file=sys.stderr)
+        return requested
+
+
+def main():
+    mode, requested, *flags = sys.argv[1:]
+    if mode == 'select':
+        selected = select(requested, flags)
+        print(f'Requested: {requested}. Maven flags: {flags}. Selected: {selected}', file=sys.stderr)
+        print(selected)
+    elif mode in ('compile', 'test'):
+        paths = set()
+        for alias in requested.split(', '):
+            if mode == 'compile' and alias in ('source_e2e', 'pipeline_e2e'):
+                paths.update(ALL_MODULES)
+            else:
+                paths.update(modules(alias))
+        print(','.join(sorted(paths)))
     else:
-        compile_modules |= module_list
+        raise ValueError(mode)
 
-if MODE == 'compile':
-    print(','.join(compile_modules))
-elif MODE == 'test':
-    print(','.join(test_modules))
-else:
-    raise RuntimeError(f"Unexpected mode: {MODE}")
+
+if __name__ == '__main__':
+    main()

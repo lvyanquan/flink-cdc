@@ -15,6 +15,7 @@
 
 name: Flink CDC CI
 on:
+  workflow_dispatch:
   push:
     branches:
       - master
@@ -123,3 +124,13 @@ jobs:
       java-versions: "[11]"
       flink-versions: "['1.20.6']"
       modules: "['source_e2e']"
+  ci-result:
+    if: always()
+    needs: [license_check, common, common_2_x, pipeline-ut, pipeline-connectors-ut-2-x,
+            source-ut, source-ut-2-x, pipeline_e2e, pipeline_e2e_2_x, source_e2e]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every group to succeed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length > 0 and all(. == "success")' <<< "$RESULTS"
