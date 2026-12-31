@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 
+import ast
+import itertools
 import json
 import os
 import re
@@ -207,19 +209,20 @@ def changed_connectors():
 def downstream(changed, flags):
     # A standalone reporting goal obtains the selected reactor without running
     # the validate lifecycle (including Spotless and Checkstyle).
+    # Include a leaf E2E module so even a standalone connector must produce a
+    # numbered build order. Never infer a single project from missing output.
+    projects = changed.union(MODULES_SOURCE_E2E)
     log = subprocess.check_output([
-        'mvn', '-B', '--no-snapshot-updates', *flags, '-pl', ','.join(sorted(changed)), '-amd',
+        'mvn', '-B', '--no-snapshot-updates', *flags, '-pl', ','.join(sorted(projects)), '-amd',
         'org.apache.maven.plugins:maven-help-plugin:3.1.0:evaluate', '-Dexpression=project.artifactId'
     ], timeout=120, text=True)
     names = re.findall(r'^\[INFO\] (\S+) +\[(?:jar|pom)\]$', log, re.M)
     count = re.search(r'^\[INFO\] Building .* \[1/(\d+)\]$', log, re.M)
-    if not names and not count:
-        names = re.findall(r'^flink-[\w.-]+$', log, re.M)
     affected = {m for m in ALL_MODULES if Path(m).name in names}
-    if (len(affected) != (int(count[1]) if count else 1)
-            or len(names) != len(affected) or not changed <= affected):
+    if (not count or len(affected) != int(count[1]) or len(names) != len(affected)
+            or not projects <= affected or '[INFO] BUILD SUCCESS' not in log.splitlines()):
         raise ValueError('unrecognized Maven reactor')
-    return affected
+    return affected.difference(MODULES_SOURCE_E2E)
 
 
 def select(requested, flags):
@@ -228,14 +231,63 @@ def select(requested, flags):
     try:
         changed = changed_connectors()
         affected = downstream(changed, flags)
-        print(f'Changed: {sorted(changed)}. Reactor: {sorted(affected)}', file=sys.stderr)
+        print(f'Changed: {sorted(changed)}. Reactor excluding Source E2E: {sorted(affected)}', file=sys.stderr)
         return ', '.join(a for a in requested.split(', ') if affected.intersection(modules(a))) or 'SKIP'
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
         print(f'Keeping the full group: {error}', file=sys.stderr)
         return requested
 
 
+def expected_jobs():
+    # Read both the caller's actual axes and the reusable workflow defaults.
+    workflows = subprocess.check_output([
+        'ruby', '-ryaml', '-rjson', '-e', 'puts JSON.generate(ARGV.map { |p| YAML.load_file(p) })',
+        '.github/workflows/flink_cdc_ci.yml', '.github/workflows/flink_cdc_base.yml'
+    ])
+    caller, base = json.loads(workflows)
+    defaults = (base.get('on') or base['true'])['workflow_call']['inputs']
+    groups = caller['jobs']
+    results = json.loads(os.environ['NEEDS'])
+    if set(results) != groups.keys() - {'ci-result'} or any(v['result'] != 'success' for v in results.values()):
+        raise SystemExit('Missing or unsuccessful job group')
+    yield groups['license_check']['name'], 'Run license check'
+    for key in results.keys() - {'license_check'}:
+        job = groups[key]
+        axes = [ast.literal_eval(job['with'].get(k, defaults[k].get('default')))
+                for k in ('java-versions', 'flink-versions', 'modules', 'e2e-stages')]
+        if not all(axes):
+            raise SystemExit(f'Empty matrix for {key}')
+        for java, flink, module, stage in itertools.product(*axes):
+            suffix = f', {stage}' if stage else ''
+            yield f"{job['name']} / jdk{java}-flink-{flink}, {module}{suffix}", 'Compile and test'
+
+
+def check(pages):
+    jobs = [job for page in pages for job in page['jobs']]
+    if not pages or any(page['total_count'] != len(jobs) for page in pages):
+        raise SystemExit('Incomplete Actions job list')
+    if len({job['id'] for job in jobs}) != len(jobs):
+        raise SystemExit('Duplicate Actions job ID')
+    latest = {}
+    for job in jobs:
+        if job['head_sha'] != os.environ['HEAD_SHA'] or str(job['run_id']) != os.environ['GITHUB_RUN_ID']:
+            raise SystemExit('Unexpected run or revision')
+        name, attempt = job['name'], job['run_attempt']
+        if name not in latest or attempt > latest[name][0]:
+            latest[name] = (attempt, [job])
+        elif attempt == latest[name][0]:
+            latest[name][1].append(job)
+    for name, step in expected_jobs():
+        matches = latest.get(name, (0, []))[1]
+        if len(matches) != 1 or matches[0]['conclusion'] != 'success' or not any(
+                s['name'] == step and s['conclusion'] == 'success' for s in matches[0]['steps']):
+            raise SystemExit(f'Missing, ambiguous or unsuccessful job: {name}')
+
+
 def main():
+    if sys.argv[1:] == ['check']:
+        check(json.load(sys.stdin))
+        return
     mode, requested, *flags = sys.argv[1:]
     if mode == 'select':
         selected = select(requested, flags)
