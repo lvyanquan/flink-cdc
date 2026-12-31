@@ -15,21 +15,8 @@
 
 name: Flink CDC CI
 on:
-  workflow_dispatch:
-  push:
-    branches:
-      - master
-      - release-*
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
   pull_request:
-    branches:
-      - master
-      - release-*
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
+    branches: [ci-42128-reactor-base-97az]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}

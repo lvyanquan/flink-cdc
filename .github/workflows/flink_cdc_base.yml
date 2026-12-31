@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     strategy:
-      max-parallel: 20
+      max-parallel: 2
       fail-fast: false
       matrix:
         java-version: ${{ fromJSON(inputs.java-versions) }}
