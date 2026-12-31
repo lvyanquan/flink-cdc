@@ -121,7 +121,15 @@ jobs:
             source-ut, source-ut-2-x, pipeline_e2e, pipeline_e2e_2_x, source_e2e]
     runs-on: ubuntu-24.04
     steps:
-      - name: Require every group to succeed
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require every matrix cell to succeed
         env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        run: jq -e 'length > 0 and all(. == "success")' <<< "$RESULTS"
+          NEEDS: ${{ toJSON(needs) }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
+            python3 .github/workflows/modules.py check
