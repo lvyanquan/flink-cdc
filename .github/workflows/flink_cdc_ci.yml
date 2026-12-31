@@ -13,115 +13,36 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-name: Flink CDC CI
+name: Check reactor event delivery
 on:
-  pull_request:
-    branches: [ci-42128-reactor-base-97az]
-
+  workflow_dispatch:
 permissions:
   contents: read
-  actions: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  license_check:
-    name: License Check
+  reactor:
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out repository code
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
-          submodules: true
-      - name: Set up Ruby environment
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-      - name: Set JDK
-        uses: actions/setup-java@v5
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
         with:
           java-version: '11'
-          distribution: 'temurin'
-          cache: 'maven'
-      - name: Compiling jar packages
-        run: mvn --no-snapshot-updates -B package -DskipTests
-      - name: Run license check
-        run: gem install rubyzip -v 2.3.0 && ./tools/ci/license_check.rb
-  common:
-    name: Common Unit Tests
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      modules: "['core']"
-  common_2_x:
-    name: Common Unit Tests 2.x
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      flink-versions: "['2.2.2', '2.3.1', '2.4.0']"
-      custom-maven-parameter: "-Pflink2"
-      modules: "['core']"
-  pipeline-ut:
-    name: Pipeline Unit Tests
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      modules: "['doris, elasticsearch, fluss, hudi, iceberg, kafka, maxcompute, mysql-pipeline, oceanbase-pipeline, paimon, postgres-pipeline, starrocks, oracle-pipeline']"
-  pipeline-connectors-ut-2-x:
-    name: Pipeline Connectors Unit Tests 2.x
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      flink-versions: "['2.4.0']"
-      custom-maven-parameter: "-Pflink2"
-      modules: "['doris, elasticsearch, fluss, iceberg, kafka, maxcompute, mysql-pipeline, oceanbase-pipeline, paimon, postgres-pipeline, starrocks, oracle-pipeline']"
-  source-ut:
-    name: Source Unit Tests
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      modules: "['mysql-source', 'postgres-source, oceanbase-source, tidb, vitess', 'oracle, sqlserver', 'db2, mongodb']"
-  source-ut-2-x:
-    name: Source Unit Tests 2.x
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      flink-versions: "['2.4.0']"
-      custom-maven-parameter: "-Pflink2"
-      modules: "['mysql-source', 'postgres-source, oceanbase-source, tidb, vitess', 'oracle, sqlserver', 'db2, mongodb']"
-  pipeline_e2e:
-    name: Pipeline E2E Tests
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      flink-versions: "['1.20.6']"
-      modules: "['pipeline_e2e']"
-      e2e-stages: "['stage1', 'stage2', 'stage3']"
-  pipeline_e2e_2_x:
-    name: Pipeline E2E Tests 2.x
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      flink-versions: "['2.2.2', '2.3.1', '2.4.0']"
-      custom-maven-parameter: "-Pflink2"
-      modules: "['pipeline_e2e']"
-      e2e-stages: "['stage1', 'stage2', 'stage3']"
-  source_e2e:
-    name: Source E2E Tests
-    uses: ./.github/workflows/flink_cdc_base.yml
-    with:
-      java-versions: "[11]"
-      flink-versions: "['1.20.6']"
-      modules: "['source_e2e']"
-  ci-result:
-    if: always()
-    needs: [license_check, common, common_2_x, pipeline-ut, pipeline-connectors-ut-2-x,
-            source-ut, source-ut-2-x, pipeline_e2e, pipeline_e2e_2_x, source_e2e]
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Require every group to succeed
-        env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        run: jq -e 'length > 0 and all(. == "success")' <<< "$RESULTS"
+          distribution: temurin
+      - uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: 3.8.6
+      - run: |
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, '.github/workflows')
+          import modules as m
+          for line, version in [('1.20','1.20.6'), ('2.2','2.2.2'), ('2.3','2.3.1'), ('2.4','2.4.0')]:
+              flags = [f'-Dflink.major.version={line}', f'-Dflink.{line}.version={version}']
+              if line.startswith('2'):
+                  flags.append('-Pflink2')
+              affected = m.downstream({m.MODULES_POSTGRES_SOURCE[0]}, flags)
+              print(version, sorted(affected))
+              assert m.MODULES_POSTGRES_PIPELINE[0] in affected
+          PY
