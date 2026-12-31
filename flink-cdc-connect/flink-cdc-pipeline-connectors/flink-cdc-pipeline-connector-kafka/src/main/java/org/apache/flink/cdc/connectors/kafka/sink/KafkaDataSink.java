@@ -17,6 +17,8 @@
 
 package org.apache.flink.cdc.connectors.kafka.sink;
 
+// Fork-only fixture for main routing.
+
 import org.apache.flink.api.common.serialization.SerializationSchema;
 import org.apache.flink.cdc.common.event.Event;
 import org.apache.flink.cdc.common.sink.DataSink;
